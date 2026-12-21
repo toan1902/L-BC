@@ -1,5 +1,5 @@
 // pages/admin.js — Trang admin, chỉ anh Toàn
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import Head from 'next/head'
 import { CAT_LABELS, PM_LABELS, GT_STATUS, extraTotal, memberTotal, gtTinhTrich, gtTom } from '../lib/data'
 
@@ -22,6 +22,25 @@ export default function Admin() {
   const [gt, setGt] = useState([])              // đơn giao thương (chỉ admin)
   const [extraFilter, setExtraFilter] = useState('') // lọc lịch sử đóng thêm theo thành viên
   const [gtFilter, setGtFilter] = useState('')       // lọc đơn theo trạng thái
+  // Nhắc lưu: ô Hội phí sửa mà chưa bấm Lưu thì "dirty"; mọi lần lưu xong hiện thông báo
+  const [dirty, setDirtyState] = useState(false)
+  const dirtyRef = useRef(false)
+  const [toast, setToast] = useState(null)
+  const toastTimer = useRef(null)
+  function setDirty(v) { dirtyRef.current = v; setDirtyState(v) }
+  function notify(text, kind = 'ok') {
+    setToast({ text, kind })
+    clearTimeout(toastTimer.current)
+    toastTimer.current = setTimeout(() => setToast(null), kind === 'ok' ? 3000 : 5000)
+  }
+
+  // Còn thay đổi chưa lưu mà rời trang / tải lại → trình duyệt hỏi lại
+  useEffect(() => {
+    if (!dirty) return
+    const h = e => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', h)
+    return () => window.removeEventListener('beforeunload', h)
+  }, [dirty])
 
   // Check saved token on load
   useEffect(() => {
@@ -57,7 +76,9 @@ export default function Admin() {
     }
   }
 
-  function logout() {
+  function logout(hoi) {
+    if (hoi === true && dirtyRef.current && !confirm('Còn thay đổi ở tab Hội phí CHƯA LƯU. Vẫn đăng xuất và bỏ các thay đổi đó?')) return
+    setDirty(false)
     localStorage.removeItem(TOKEN_KEY)
     setAuthed(false)
     setToken('')
@@ -65,7 +86,15 @@ export default function Admin() {
 
   async function fetchData(tk) {
     const r = await fetch('/api/data')
-    if (r.ok) setData(await r.json())
+    if (r.ok) {
+      const d = await r.json()
+      // Đang có ô Hội phí sửa dở chưa lưu → giữ nguyên các ô đó, không để tải lại xoá mất
+      setData(cur => {
+        if (!dirtyRef.current) return d
+        const local = Object.fromEntries(cur.members.map(m => [m.id, m]))
+        return { ...d, members: d.members.map(m => local[m.id] ? { ...m, paid: local[m.id].paid, pm: local[m.id].pm, paidDate: local[m.id].paidDate } : m) }
+      })
+    }
     const g = await fetch('/api/giaothuong', { headers: authHeader(tk) })
     if (g.status === 401) { logout(); return }
     if (g.ok) setGt((await g.json()).giaothuong || [])
@@ -81,6 +110,8 @@ export default function Admin() {
       if (num === 0) { members[idx].paidDate = ''; members[idx].pm = '' }
     }
     setData(d => ({...d, members}))
+    if (!dirtyRef.current) notify('✏️ Đã sửa — nhớ bấm "💾 Lưu thay đổi" để ghi vào kho', 'warn')
+    setDirty(true)
   }
 
   async function saveMembersNow() {
@@ -93,6 +124,8 @@ export default function Admin() {
     setSaving(false)
     if (r.status === 401) { alert('Phiên đăng nhập hết hạn, vui lòng đăng nhập lại'); logout(); return }
     if (!r.ok) { alert('❌ LƯU KHÔNG THÀNH CÔNG — dữ liệu chưa được ghi. Đừng tải lại trang, thử lưu lại.'); return }
+    setDirty(false)
+    notify('✓ Đã lưu hội phí vào kho')
     setSaved(true)
     setTimeout(() => setSaved(false), 2000)
   }
@@ -109,22 +142,22 @@ export default function Admin() {
   }
   async function saveExtra(memberId, extra) {
     const ok = await extraApi(extra.id ? 'PUT' : 'POST', { memberId, extra })
-    if (ok) setModal(null)
+    if (ok) { setModal(null); notify(extra.id ? '✓ Đã lưu sửa khoản đóng thêm' : '✓ Đã lưu khoản đóng thêm') }
   }
   async function deleteExtra(id) {
     if (!confirm('Xoá lần đóng thêm này?')) return
-    await extraApi('DELETE', { id })
+    if (await extraApi('DELETE', { id })) notify('✓ Đã xoá khoản đóng thêm')
   }
 
   // Giao thương
   async function saveGt(item) {
     const r = await fetch('/api/giaothuong', { method: item.id ? 'PUT' : 'POST', headers: authHeader(), body: JSON.stringify(item) })
     if (!(await checkWrite(r))) return
-    setModal(null); fetchData()
+    setModal(null); fetchData(); notify(item.id ? '✓ Đã lưu sửa đơn giao thương' : '✓ Đã lưu đơn giao thương')
   }
   async function deleteGt(id) {
     if (!confirm('Xoá đơn giao thương này?')) return
-    await checkWrite(await fetch('/api/giaothuong', { method: 'DELETE', headers: authHeader(), body: JSON.stringify({ id }) }))
+    if (await checkWrite(await fetch('/api/giaothuong', { method: 'DELETE', headers: authHeader(), body: JSON.stringify({ id }) }))) notify('✓ Đã xoá đơn giao thương')
     fetchData()
   }
 
@@ -139,19 +172,19 @@ export default function Admin() {
   async function addMember(m) {
     const r = await fetch('/api/members', { method: 'POST', headers: authHeader(), body: JSON.stringify(m) })
     if (!(await checkWrite(r))) return
-    fetchData(); setModal(null)
+    fetchData(); setModal(null); notify('✓ Đã lưu thành viên mới')
   }
 
   async function deleteMember(id) {
     if (!confirm('Xoá thành viên này?')) return
-    await checkWrite(await fetch('/api/members', { method: 'DELETE', headers: authHeader(), body: JSON.stringify({ id }) }))
+    if (await checkWrite(await fetch('/api/members', { method: 'DELETE', headers: authHeader(), body: JSON.stringify({ id }) }))) notify('✓ Đã xoá thành viên')
     fetchData()
   }
 
   async function addExpense(exp) {
     const r = await fetch('/api/expenses', { method: 'POST', headers: authHeader(), body: JSON.stringify(exp) })
     if (!(await checkWrite(r))) return
-    fetchData(); setModal(null)
+    fetchData(); setModal(null); notify('✓ Đã lưu khoản chi')
   }
 
   async function updateExpense(exp) {
@@ -160,11 +193,12 @@ export default function Admin() {
     if (!(await checkWrite(await fetch('/api/expenses', { method: 'POST', headers: authHeader(), body: JSON.stringify(exp) })))) return
     fetchData()
     setModal(null)
+    notify('✓ Đã lưu sửa khoản chi')
   }
 
   async function deleteExpense(id) {
     if (!confirm('Xoá khoản chi này?')) return
-    await checkWrite(await fetch('/api/expenses', { method: 'DELETE', headers: authHeader(), body: JSON.stringify({ id }) }))
+    if (await checkWrite(await fetch('/api/expenses', { method: 'DELETE', headers: authHeader(), body: JSON.stringify({ id }) }))) notify('✓ Đã xoá khoản chi')
     fetchData()
   }
 
@@ -258,13 +292,28 @@ export default function Admin() {
         <span>🔐 Chế độ Admin — CLB Doanh Nhân Họ Lê Đắk Lắk</span>
         <span style={{display:'flex',gap:16,alignItems:'center'}}>
           <a href="/">← Xem trang công khai</a>
-          <button onClick={logout} style={{background:'rgba(255,255,255,0.2)',border:'none',color:'#fff',padding:'4px 10px',borderRadius:4,cursor:'pointer',fontSize:12}}>Đăng xuất</button>
+          <button onClick={()=>logout(true)} style={{background:'rgba(255,255,255,0.2)',border:'none',color:'#fff',padding:'4px 10px',borderRadius:4,cursor:'pointer',fontSize:12}}>Đăng xuất</button>
         </span>
       </div>
 
       {data.storage && data.storage !== 'kv' && (
         <div style={{background:'#c0392b',color:'#fff',padding:'10px 16px',fontWeight:600,textAlign:'center'}}>
           ⚠️ {data.storage === 'chua-cau-hinh' ? 'Chưa nối kho dữ liệu' : 'Mất kết nối kho dữ liệu'} — số liệu đang hiện là bản mặc định (30/07/2026). Mọi thao tác lưu sẽ báo lỗi cho tới khi nối kho.
+        </div>
+      )}
+
+      {dirty && (
+        <div style={{position:'sticky',top:0,zIndex:50,background:'#FFF4CC',borderBottom:'1px solid #E6C34D',color:'#6B4E00',padding:'8px 16px',display:'flex',gap:12,alignItems:'center',justifyContent:'center',fontSize:13,fontWeight:600}}>
+          ⚠️ Còn thay đổi ở tab Hội phí CHƯA LƯU — tải lại hay đóng trang sẽ mất.
+          <button className="btn btn-primary" style={{padding:'4px 12px'}} onClick={saveMembersNow} disabled={saving}>{saving ? 'Đang lưu...' : '💾 Lưu ngay'}</button>
+        </div>
+      )}
+
+      {toast && (
+        <div role="status" style={{position:'fixed',right:16,bottom:16,zIndex:200,maxWidth:360,padding:'10px 14px',borderRadius:8,boxShadow:'0 4px 16px rgba(0,0,0,.15)',fontSize:13,fontWeight:600,
+          background: toast.kind === 'ok' ? '#E3F5EC' : '#FFF4CC', color: toast.kind === 'ok' ? '#085041' : '#6B4E00',
+          border: '1px solid ' + (toast.kind === 'ok' ? '#9FD8BD' : '#E6C34D')}}>
+          {toast.text}
         </div>
       )}
 
