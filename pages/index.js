@@ -1,6 +1,6 @@
 // pages/index.js — Trang công khai, chỉ xem
 import { useEffect, useState, useRef } from 'react'
-import { CAT_LABELS, PM_LABELS } from '../lib/data'
+import { CAT_LABELS, PM_LABELS, extraTotal, memberTotal, totalByPm } from '../lib/data'
 import Head from 'next/head'
 
 const CAT_COLORS = {
@@ -62,9 +62,14 @@ export default function Home(){
       data:{
         labels:data.members.map(m=>m.name.replace(/^Lê /,'L. ')),
         datasets:[{
-          label:'Đã đóng (triệu ₫)',
-          data:data.members.map(m=>+(m.paid/1000000).toFixed(1)),
+          label:'Hội phí (triệu ₫)',
+          data:data.members.map(m=>+((m.paid||0)/1000000).toFixed(1)),
           backgroundColor:data.members.map(m=>m.paid>0?'#534AB7':'#D3D1C7'),
+          borderRadius:4
+        },{
+          label:'Bổ sung (triệu ₫)',
+          data:data.members.map(m=>+(extraTotal(m)/1000000).toFixed(1)),
+          backgroundColor:'#1D9E75',
           borderRadius:4
         }]
       },
@@ -72,8 +77,8 @@ export default function Home(){
         indexAxis:'y',responsive:true,maintainAspectRatio:false,
         plugins:{legend:{display:false}},
         scales:{
-          x:{grid:{color:'rgba(0,0,0,.05)'},ticks:{font:{size:10},callback:v=>v+'tr'}},
-          y:{ticks:{font:{size:11}},grid:{display:false}}
+          x:{stacked:true,grid:{color:'rgba(0,0,0,.05)'},ticks:{font:{size:10},callback:v=>v+'tr'}},
+          y:{stacked:true,ticks:{font:{size:11}},grid:{display:false}}
         }
       }
     })
@@ -120,12 +125,13 @@ export default function Home(){
   },[chartReady,data.expenses])
 
   const {members,expenses}=data
-  const totalPaid=members.reduce((a,m)=>a+(m.paid||0),0)
+  const totalExtra=members.reduce((a,m)=>a+extraTotal(m),0)
+  const totalPaid=members.reduce((a,m)=>a+memberTotal(m),0)
   const totalChi=expenses.reduce((a,e)=>a+(e.amount||0),0)
   const paidCount=members.filter(m=>m.paid>0).length
   const ton=totalPaid-totalChi
-  const tmTotal=members.filter(m=>m.pm==='tien-mat').reduce((a,m)=>a+m.paid,0)
-  const ckTotal=members.filter(m=>m.pm==='chuyen-khoan').reduce((a,m)=>a+m.paid,0)
+  const tmTotal=totalByPm(members,'tien-mat')
+  const ckTotal=totalByPm(members,'chuyen-khoan')
   const filteredMembers=members.filter(m=>m.name.toLowerCase().includes(search.toLowerCase()))
   const filteredExpenses=expenses.filter(e=>!catFilter||e.cat===catFilter)
 
@@ -154,7 +160,7 @@ export default function Home(){
           <div className="metric">
             <div className="metric-label">Tổng thu hội phí</div>
             <div className="metric-val" style={{color:'#085041'}}>{fmt(totalPaid)}</div>
-            <div className="metric-sub">₫</div>
+            <div className="metric-sub">₫{totalExtra>0?` · gồm ${fmt(totalExtra)} bổ sung`:''}</div>
           </div>
           <div className="metric">
             <div className="metric-label">Đã đóng</div>
@@ -189,15 +195,17 @@ export default function Home(){
                 <input className="search-input" placeholder="Tìm tên..." value={search} onChange={e=>setSearch(e.target.value)}/>
               </div>
               <div style={{overflowX:'auto'}}>
-              <table style={{minWidth:640,tableLayout:'auto'}}>
+              <table style={{minWidth:840,tableLayout:'auto'}}>
                 <thead><tr>
                   <th style={{width:28}}>#</th>
                   <th style={{minWidth:130}}>Họ và tên</th>
                   <th style={{minWidth:110}}>Chức vụ</th>
                   <th style={{minWidth:105}}>Điện thoại</th>
-                  <th style={{minWidth:110,textAlign:'right'}}>Đã đóng (₫)</th>
+                  <th style={{minWidth:110,textAlign:'right'}}>Hội phí (₫)</th>
                   <th style={{minWidth:95,textAlign:'center'}}>Hình thức</th>
                   <th style={{minWidth:85}}>Ngày đóng</th>
+                  <th style={{minWidth:100,textAlign:'right'}}>Bổ sung (₫)</th>
+                  <th style={{minWidth:110,textAlign:'right'}}>Tổng đã đóng</th>
                   <th style={{minWidth:80,textAlign:'center'}}>Trạng thái</th>
                 </tr></thead>
                 <tbody>
@@ -212,6 +220,11 @@ export default function Home(){
                         {m.pm?<span className={`pm-badge ${m.pm==='tien-mat'?'pm-tienmat':'pm-ck'}`}>{PM_LABELS[m.pm]}</span>:<span style={{color:'#999',fontSize:11}}>—</span>}
                       </td>
                       <td style={{fontSize:11,color:'#666',whiteSpace:'nowrap'}}>{m.paidDate||'—'}</td>
+                      <td style={{textAlign:'right',color:'#085041',fontVariantNumeric:'tabular-nums',whiteSpace:'nowrap'}}
+                        title={(m.extras||[]).map(x=>`${x.date}: ${fmt(x.amount)} ₫${x.note?' — '+x.note:''}`).join('\n')}>
+                        {extraTotal(m)>0?fmt(extraTotal(m)):'—'}
+                      </td>
+                      <td style={{textAlign:'right',fontWeight:700,fontVariantNumeric:'tabular-nums',whiteSpace:'nowrap'}}>{memberTotal(m)>0?fmt(memberTotal(m)):'—'}</td>
                       <td style={{textAlign:'center',whiteSpace:'nowrap'}}>
                         <span className={`badge ${m.paid>0?'b-paid':'b-none'}`}>{m.paid>0?'Đã đóng':'Chưa đóng'}</span>
                       </td>
@@ -229,6 +242,7 @@ export default function Home(){
                 <div style={{fontSize:13,fontWeight:600,marginBottom:6}}>Thu hội phí theo thành viên</div>
                 <div style={{display:'flex',gap:10,marginBottom:8,fontSize:11,color:'#666'}}>
                   <span><span style={{display:'inline-block',width:10,height:10,borderRadius:2,background:'#534AB7',marginRight:4}}/>Đã đóng</span>
+                  <span><span style={{display:'inline-block',width:10,height:10,borderRadius:2,background:'#1D9E75',marginRight:4}}/>Bổ sung</span>
                   <span><span style={{display:'inline-block',width:10,height:10,borderRadius:2,background:'#D3D1C7',marginRight:4}}/>Chưa đóng</span>
                 </div>
                 <div style={{position:'relative',width:'100%',height:Math.max(200,members.length*36+40)}}>
@@ -238,6 +252,7 @@ export default function Home(){
                   <div className="sum-row"><span className="sum-label">Đã đóng</span><span className="sum-val">{paidCount}/{members.length} người</span></div>
                   <div className="sum-row"><span className="sum-label">Tiền mặt</span><span className="sum-val">{fmt(tmTotal)} ₫</span></div>
                   <div className="sum-row"><span className="sum-label">Chuyển khoản</span><span className="sum-val">{fmt(ckTotal)} ₫</span></div>
+                  {totalExtra>0&&<div className="sum-row"><span className="sum-label">Trong đó bổ sung</span><span className="sum-val">{fmt(totalExtra)} ₫</span></div>}
                   <div className="sum-row" style={{borderTop:'0.5px solid #ddd',paddingTop:6,marginTop:3}}>
                     <span className="sum-label" style={{fontWeight:600}}>Tổng đã thu</span>
                     <span className="sum-val" style={{fontSize:15,color:'#085041'}}>{fmt(totalPaid)} ₫</span>

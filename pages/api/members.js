@@ -4,6 +4,15 @@ import { getMembers, saveMembers } from '../../lib/kv'
 
 export default async function handler(req, res) {
   if (!checkAdmin(req)) return res.status(401).json({ error: 'Unauthorized' })
+  try {
+    return await handle(req, res)
+  } catch (e) {
+    console.error(e.message)
+    return res.status(500).json({ error: e.message })
+  }
+}
+
+async function handle(req, res) {
 
   if (req.method === 'PUT') {
     await saveMembers(req.body.members)

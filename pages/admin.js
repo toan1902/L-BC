@@ -1,7 +1,7 @@
 // pages/admin.js — Trang admin, chỉ anh Toàn
 import { useState, useEffect } from 'react'
 import Head from 'next/head'
-import { CAT_LABELS, PM_LABELS } from '../lib/data'
+import { CAT_LABELS, PM_LABELS, extraTotal, memberTotal } from '../lib/data'
 
 function fmt(n) { return Number(n || 0).toLocaleString('vi-VN') }
 function today() { return new Date().toISOString().slice(0,10) }
@@ -47,6 +47,8 @@ export default function Admin() {
       setToken(tk)
       setAuthed(true)
       fetchData(tk)
+    } else if (r.status === 503) {
+      setPwErr('Chưa đặt mật khẩu admin trên Vercel (biến ADMIN_PASSWORD, tối thiểu 12 ký tự)')
     } else {
       setPwErr('Sai mật khẩu, thử lại')
     }
@@ -84,55 +86,101 @@ export default function Admin() {
     })
     setSaving(false)
     if (r.status === 401) { alert('Phiên đăng nhập hết hạn, vui lòng đăng nhập lại'); logout(); return }
+    if (!r.ok) { alert('❌ LƯU KHÔNG THÀNH CÔNG — dữ liệu chưa được ghi. Đừng tải lại trang, thử lưu lại.'); return }
     setSaved(true)
     setTimeout(() => setSaved(false), 2000)
   }
 
+  // Đóng bổ sung: cập nhật danh sách rồi lưu ngay (kèm các thay đổi khác đang nhập trên bảng)
+  async function saveExtras(memberId, extras) {
+    const members = data.members.map(m => m.id === memberId ? { ...m, extras } : m)
+    setData(d => ({...d, members}))
+    const r = await fetch('/api/members', {
+      method: 'PUT',
+      headers: authHeader(),
+      body: JSON.stringify({ members })
+    })
+    if (r.status === 401) { alert('Phiên đăng nhập hết hạn, vui lòng đăng nhập lại'); logout(); return false }
+    if (!r.ok) { alert('Lưu không thành công, vui lòng thử lại'); return false }
+    return true
+  }
+
+  async function addExtra(member, extra) {
+    return saveExtras(member.id, [...(member.extras || []), { ...extra, id: Date.now() }])
+  }
+
+  async function deleteExtra(member, extraId) {
+    if (!confirm('Xoá lần đóng bổ sung này?')) return false
+    return saveExtras(member.id, (member.extras || []).filter(x => x.id !== extraId))
+  }
+
+  // Báo lỗi rõ ràng mọi lần ghi thất bại
+  async function checkWrite(r) {
+    if (r.status === 401) { alert('Phiên đăng nhập hết hạn, vui lòng đăng nhập lại'); logout(); return false }
+    if (!r.ok) { alert('❌ LƯU KHÔNG THÀNH CÔNG — dữ liệu chưa được ghi. Thử lại sau.'); return false }
+    return true
+  }
+
   async function addMember(m) {
     const r = await fetch('/api/members', { method: 'POST', headers: authHeader(), body: JSON.stringify(m) })
-    if (r.ok) { fetchData(); setModal(null) }
+    if (!(await checkWrite(r))) return
+    fetchData(); setModal(null)
   }
 
   async function deleteMember(id) {
     if (!confirm('Xoá thành viên này?')) return
-    await fetch('/api/members', { method: 'DELETE', headers: authHeader(), body: JSON.stringify({ id }) })
+    await checkWrite(await fetch('/api/members', { method: 'DELETE', headers: authHeader(), body: JSON.stringify({ id }) }))
     fetchData()
   }
 
   async function addExpense(exp) {
     const r = await fetch('/api/expenses', { method: 'POST', headers: authHeader(), body: JSON.stringify(exp) })
-    if (r.ok) { fetchData(); setModal(null) }
+    if (!(await checkWrite(r))) return
+    fetchData(); setModal(null)
   }
 
   async function updateExpense(exp) {
     // Xoá cũ trước, sau đó thêm lại với dữ liệu mới (giữ nguyên id)
-    await fetch('/api/expenses', { method: 'DELETE', headers: authHeader(), body: JSON.stringify({ id: exp.id }) })
-    await fetch('/api/expenses', { method: 'POST', headers: authHeader(), body: JSON.stringify(exp) })
+    if (!(await checkWrite(await fetch('/api/expenses', { method: 'DELETE', headers: authHeader(), body: JSON.stringify({ id: exp.id }) })))) return
+    if (!(await checkWrite(await fetch('/api/expenses', { method: 'POST', headers: authHeader(), body: JSON.stringify(exp) })))) return
     fetchData()
     setModal(null)
   }
 
   async function deleteExpense(id) {
     if (!confirm('Xoá khoản chi này?')) return
-    await fetch('/api/expenses', { method: 'DELETE', headers: authHeader(), body: JSON.stringify({ id }) })
+    await checkWrite(await fetch('/api/expenses', { method: 'DELETE', headers: authHeader(), body: JSON.stringify({ id }) }))
     fetchData()
   }
 
+  const MEMBER_HEAD = 'STT,Họ và tên,Chức vụ,Điện thoại,Hội phí (₫),Hình thức,Ngày đóng,Bổ sung (₫),Số lần bổ sung,Tổng đã đóng (₫),Tình trạng'
+  function memberRow(m, i) {
+    return [i+1,m.name,m.role,m.phone,m.paid||0,m.pm?PM_LABELS[m.pm]:'-',m.paidDate||'-',extraTotal(m),(m.extras||[]).length,memberTotal(m),m.paid>0?'Đã đóng':'Chưa đóng'].join(',')
+  }
+
   function exportCSV() {
-    const rows = data.members.map((m,i) => [i+1,m.name,m.role,m.phone,m.paid,m.pm?PM_LABELS[m.pm]:'-',m.paidDate||'-',m.paid>0?'Đã đóng':'Chưa đóng'].join(','))
-    const csv = '\uFEFF' + 'STT,Họ và tên,Chức vụ,Điện thoại,Đã đóng (₫),Hình thức,Ngày đóng,Tình trạng\n' + rows.join('\n')
+    const rows = data.members.map(memberRow)
+    const csv = '\uFEFF' + MEMBER_HEAD + '\n' + rows.join('\n')
     dl(csv, 'LDBC_HoiPhi_' + today() + '.csv')
   }
 
   function exportBaoCao() {
-    const totalPaid = data.members.reduce((a,m) => a+m.paid, 0)
+    const totalHoiPhi = data.members.reduce((a,m) => a+(m.paid||0), 0)
+    const totalExtra = data.members.reduce((a,m) => a+extraTotal(m), 0)
+    const totalPaid = totalHoiPhi + totalExtra
     const totalChi = data.expenses.reduce((a,e) => a+e.amount, 0)
+    const extraRows = data.members.flatMap(m => (m.extras||[]).map(x => ({ ...x, name: m.name })))
+      .sort((a,b) => (a.date||'').localeCompare(b.date||''))
     const lines = [
       '\uFEFF=== BÁO CÁO THU CHI CLB DOANH NHÂN HỌ LÊ ĐẮK LẮK (LĐBC) ===',
       'Ngày xuất: ' + new Date().toLocaleDateString('vi-VN'), '',
-      '--- HỘI PHÍ ---', 'STT,Họ và tên,Chức vụ,Điện thoại,Đã đóng (₫),Hình thức,Ngày đóng,Tình trạng',
-      ...data.members.map((m,i) => [i+1,m.name,m.role,m.phone,m.paid,m.pm?PM_LABELS[m.pm]:'-',m.paidDate||'-',m.paid>0?'Đã đóng':'Chưa đóng'].join(',')),
-      `Tổng thu: ${fmt(totalPaid)} đồng`, '',
+      '--- HỘI PHÍ ---', MEMBER_HEAD,
+      ...data.members.map(memberRow),
+      `Tổng hội phí: ${fmt(totalHoiPhi)} đồng`, '',
+      '--- ĐÓNG BỔ SUNG ---', 'STT,Ngày,Họ và tên,Số tiền (₫),Hình thức,Ghi chú',
+      ...extraRows.map((x,i) => [i+1,x.date||'-',x.name,x.amount,x.pm?PM_LABELS[x.pm]:'-','"'+(x.note||'').replace(/"/g,'""')+'"'].join(',')),
+      `Tổng bổ sung: ${fmt(totalExtra)} đồng`, '',
+      `Tổng thu (hội phí + bổ sung): ${fmt(totalPaid)} đồng`, '',
       '--- KHOẢN CHI ---', 'STT,Ngày,Nội dung,Danh mục,Số tiền (₫),Người chi',
       ...data.expenses.map((e,i) => [i+1,e.date,'"'+e.desc+'"',CAT_LABELS[e.cat],e.amount,e.person].join(',')),
       `Tổng chi: ${fmt(totalChi)} đồng`,
@@ -168,8 +216,10 @@ export default function Admin() {
   )
 
   const { members, expenses } = data
-  const totalPaid = members.reduce((a,m) => a+(m.paid||0), 0)
+  const totalExtra = members.reduce((a,m) => a+extraTotal(m), 0)
+  const totalPaid = members.reduce((a,m) => a+memberTotal(m), 0)
   const totalChi = expenses.reduce((a,e) => a+(e.amount||0), 0)
+  const extraMember = modal?.type === 'extra' ? members.find(m => m.id === modal.id) : null
 
   // ─── Admin dashboard ───
   return (
@@ -183,6 +233,12 @@ export default function Admin() {
           <button onClick={logout} style={{background:'rgba(255,255,255,0.2)',border:'none',color:'#fff',padding:'4px 10px',borderRadius:4,cursor:'pointer',fontSize:12}}>Đăng xuất</button>
         </span>
       </div>
+
+      {data.storage && data.storage !== 'kv' && (
+        <div style={{background:'#c0392b',color:'#fff',padding:'10px 16px',fontWeight:600,textAlign:'center'}}>
+          ⚠️ {data.storage === 'chua-cau-hinh' ? 'Chưa nối kho dữ liệu' : 'Mất kết nối kho dữ liệu'} — số liệu đang hiện là bản mặc định (30/07/2026). Mọi thao tác lưu sẽ báo lỗi cho tới khi nối kho.
+        </div>
+      )}
 
       <div className="container">
         <div className="topbar">
@@ -200,7 +256,7 @@ export default function Admin() {
         </div>
 
         <div className="metrics">
-          <div className="metric"><div className="metric-label">Tổng thu</div><div className="metric-val" style={{color:'#085041'}}>{fmt(totalPaid)}</div><div className="metric-sub">₫</div></div>
+          <div className="metric"><div className="metric-label">Tổng thu</div><div className="metric-val" style={{color:'#085041'}}>{fmt(totalPaid)}</div><div className="metric-sub">₫ · gồm {fmt(totalExtra)} bổ sung</div></div>
           <div className="metric"><div className="metric-label">Đã đóng</div><div className="metric-val">{members.filter(m=>m.paid>0).length}/{members.length}</div><div className="metric-sub">thành viên</div></div>
           <div className="metric"><div className="metric-label">Tổng chi</div><div className="metric-val" style={{color:'#A32D2D'}}>{fmt(totalChi)}</div><div className="metric-sub">₫</div></div>
           <div className="metric"><div className="metric-label">Tồn quỹ</div><div className="metric-val" style={{color:'#534AB7'}}>{fmt(totalPaid-totalChi)}</div><div className="metric-sub">₫</div></div>
@@ -214,7 +270,7 @@ export default function Admin() {
         <div className={`section ${tab==='thu'?'active':''}`}>
           <div className="card">
             <div className="card-head">
-              <span className="card-title">Nhập trực tiếp ô "Đã đóng" rồi nhấn Lưu</span>
+              <span className="card-title">Nhập trực tiếp ô "Hội phí" rồi nhấn Lưu · Đóng thêm thì bấm "+ Bổ sung"</span>
               <div className="row-actions">
                 <button className="btn" onClick={()=>setModal('member')}>+ Thêm thành viên</button>
                 <button className="btn btn-primary" onClick={saveMembersNow} disabled={saving}>
@@ -223,15 +279,17 @@ export default function Admin() {
               </div>
             </div>
             <div style={{overflowX:'auto'}}>
-            <table style={{minWidth:700,tableLayout:'auto'}}>
+            <table style={{minWidth:920,tableLayout:'auto'}}>
               <thead><tr>
                 <th style={{width:28}}>#</th>
                 <th style={{minWidth:120}}>Họ và tên</th>
                 <th style={{minWidth:110}}>Chức vụ</th>
                 <th style={{minWidth:105}}>Điện thoại</th>
-                <th style={{minWidth:120,textAlign:'right'}}>Đã đóng (₫)</th>
+                <th style={{minWidth:120,textAlign:'right'}}>Hội phí (₫)</th>
                 <th style={{minWidth:110,textAlign:'center'}}>Hình thức</th>
                 <th style={{minWidth:110}}>Ngày đóng</th>
+                <th style={{minWidth:120,textAlign:'right'}}>Bổ sung (₫)</th>
+                <th style={{minWidth:110,textAlign:'right'}}>Tổng đã đóng</th>
                 <th style={{minWidth:80,textAlign:'center'}}>Trạng thái</th>
                 <th style={{width:100}}></th>
               </tr></thead>
@@ -262,6 +320,21 @@ export default function Admin() {
                         value={m.paidDate || ''}
                         onChange={e => updateMemberPaid(i, 'paidDate', e.target.value)}
                       />
+                    </td>
+                    <td style={{textAlign:'right',whiteSpace:'nowrap'}}>
+                      {extraTotal(m) > 0 && (
+                        <span style={{fontWeight:600,color:'#085041',fontVariantNumeric:'tabular-nums',marginRight:6}}
+                          title={(m.extras||[]).length + ' lần đóng bổ sung'}>
+                          {fmt(extraTotal(m))}
+                        </span>
+                      )}
+                      <button className="btn" style={{padding:'3px 7px',fontSize:11}}
+                        onClick={()=>setModal({type:'extra',id:m.id})}>
+                        {(m.extras||[]).length ? `Xem (${m.extras.length}) / +` : '+ Bổ sung'}
+                      </button>
+                    </td>
+                    <td style={{textAlign:'right',fontWeight:700,fontVariantNumeric:'tabular-nums',whiteSpace:'nowrap'}}>
+                      {memberTotal(m) > 0 ? fmt(memberTotal(m)) : '—'}
                     </td>
                     <td style={{textAlign:'center'}}>
                       <span className={`badge ${m.paid>0?'b-paid':'b-none'}`}>{m.paid>0?'Đã đóng':'Chưa đóng'}</span>
@@ -322,6 +395,7 @@ export default function Admin() {
       {modal === 'member' && <MemberModal members={members} onSave={addMember} onClose={()=>setModal(null)} />}
       {modal === 'expense' && <ExpenseModal members={members} onSave={addExpense} onClose={()=>setModal(null)} />}
       {modal?.type === 'editExpense' && <ExpenseModal members={members} initial={modal.data} onSave={updateExpense} onClose={()=>setModal(null)} />}
+      {extraMember && <ExtraModal member={extraMember} onAdd={x=>addExtra(extraMember,x)} onDelete={id=>deleteExtra(extraMember,id)} onClose={()=>setModal(null)} />}
     </>
   )
 }
@@ -351,6 +425,67 @@ function MemberModal({ onSave, onClose }) {
         <div className="modal-btns">
           <button className="btn" onClick={onClose}>Hủy</button>
           <button className="btn btn-primary" onClick={()=>f.name&&onSave({...f,id:Date.now()})}>Lưu</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ExtraModal({ member, onAdd, onDelete, onClose }) {
+  const empty = { amount: 0, date: today(), pm: 'chuyen-khoan', note: '' }
+  const [f, setF] = useState(empty)
+  const [busy, setBusy] = useState(false)
+  const up = (k, v) => setF(p => ({...p, [k]: v}))
+  const extras = [...(member.extras || [])].sort((a,b) => (a.date||'').localeCompare(b.date||''))
+
+  async function submit() {
+    if (!(f.amount > 0) || !f.date) return alert('Nhập số tiền và ngày đóng')
+    setBusy(true)
+    const ok = await onAdd(f)
+    setBusy(false)
+    if (ok) setF(empty)
+  }
+
+  return (
+    <div className="modal-overlay open" onClick={e=>e.target===e.currentTarget&&onClose()}>
+      <div className="modal" style={{maxWidth:520}}>
+        <h3>Đóng bổ sung — {member.name}</h3>
+        <div style={{fontSize:12,color:'#666',marginBottom:10}}>
+          Hội phí: <strong>{fmt(member.paid)}</strong> ₫ · Bổ sung: <strong>{fmt(extraTotal(member))}</strong> ₫ · Tổng: <strong style={{color:'#085041'}}>{fmt(memberTotal(member))}</strong> ₫
+        </div>
+
+        {extras.length > 0 && (
+          <table style={{width:'100%',marginBottom:12,fontSize:12}}>
+            <thead><tr>
+              <th>Ngày</th><th style={{textAlign:'right'}}>Số tiền (₫)</th><th>Hình thức</th><th>Ghi chú</th><th></th>
+            </tr></thead>
+            <tbody>
+              {extras.map(x => (
+                <tr key={x.id}>
+                  <td style={{whiteSpace:'nowrap'}}>{x.date}</td>
+                  <td style={{textAlign:'right',fontWeight:600,fontVariantNumeric:'tabular-nums'}}>{fmt(x.amount)}</td>
+                  <td style={{whiteSpace:'nowrap'}}>{PM_LABELS[x.pm] || '—'}</td>
+                  <td>{x.note}</td>
+                  <td><button className="btn btn-danger" style={{padding:'2px 6px',fontSize:11}} disabled={busy}
+                    onClick={async()=>{ setBusy(true); await onDelete(x.id); setBusy(false) }}>Xoá</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        <div className="fg"><label>Số tiền đóng thêm (₫) *</label><input type="number" value={f.amount} onChange={e=>up('amount',parseInt(e.target.value)||0)} /></div>
+        <div className="fg"><label>Ngày đóng *</label><input type="date" value={f.date} onChange={e=>up('date',e.target.value)} /></div>
+        <div className="fg"><label>Hình thức</label>
+          <select value={f.pm} onChange={e=>up('pm',e.target.value)}>
+            <option value="tien-mat">Tiền mặt</option>
+            <option value="chuyen-khoan">Chuyển khoản</option>
+          </select>
+        </div>
+        <div className="fg"><label>Ghi chú (lý do đóng thêm)</label><input value={f.note} onChange={e=>up('note',e.target.value)} placeholder="VD: Ủng hộ sự kiện cuối năm" /></div>
+        <div className="modal-btns">
+          <button className="btn" onClick={onClose}>Đóng</button>
+          <button className="btn btn-primary" onClick={submit} disabled={busy}>{busy ? 'Đang lưu...' : '+ Ghi khoản bổ sung'}</button>
         </div>
       </div>
     </div>
