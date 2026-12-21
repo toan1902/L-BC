@@ -168,7 +168,7 @@ export default function Admin() {
     fetchData()
   }
 
-  const MEMBER_HEAD = 'STT,Họ và tên,Chức vụ,Điện thoại,Hội phí (₫),Hình thức,Ngày đóng,Bổ sung (₫),Số lần bổ sung,Tổng đã đóng (₫),Tình trạng'
+  const MEMBER_HEAD = 'STT,Họ và tên,Chức vụ,Điện thoại,Hội phí (₫),Hình thức,Ngày đóng,Đóng thêm (₫),Số lần đóng thêm,Tổng đã đóng (₫),Tình trạng'
   function memberRow(m, i) {
     return [i+1,m.name,m.role,m.phone,m.paid||0,m.pm?PM_LABELS[m.pm]:'-',m.paidDate||'-',extraTotal(m),(m.extras||[]).length,memberTotal(m),m.paid>0?'Đã đóng':'Chưa đóng'].join(',')
   }
