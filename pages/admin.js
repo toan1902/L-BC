@@ -1,7 +1,7 @@
 // pages/admin.js — Trang admin, chỉ anh Toàn
 import { useState, useEffect } from 'react'
 import Head from 'next/head'
-import { CAT_LABELS, PM_LABELS, extraTotal, memberTotal } from '../lib/data'
+import { CAT_LABELS, PM_LABELS, GT_STATUS, extraTotal, memberTotal, gtTinhTrich, gtTom } from '../lib/data'
 
 function fmt(n) { return Number(n || 0).toLocaleString('vi-VN') }
 function today() { return new Date().toISOString().slice(0,10) }
@@ -19,6 +19,9 @@ export default function Admin() {
   const [modal, setModal] = useState(null)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
+  const [gt, setGt] = useState([])              // đơn giao thương (chỉ admin)
+  const [extraFilter, setExtraFilter] = useState('') // lọc lịch sử đóng thêm theo thành viên
+  const [gtFilter, setGtFilter] = useState('')       // lọc đơn theo trạng thái
 
   // Check saved token on load
   useEffect(() => {
@@ -63,6 +66,9 @@ export default function Admin() {
   async function fetchData(tk) {
     const r = await fetch('/api/data')
     if (r.ok) setData(await r.json())
+    const g = await fetch('/api/giaothuong', { headers: authHeader(tk) })
+    if (g.status === 401) { logout(); return }
+    if (g.ok) setGt((await g.json()).giaothuong || [])
   }
 
   async function updateMemberPaid(idx, field, val) {
@@ -91,32 +97,41 @@ export default function Admin() {
     setTimeout(() => setSaved(false), 2000)
   }
 
-  // Đóng bổ sung: cập nhật danh sách rồi lưu ngay (kèm các thay đổi khác đang nhập trên bảng)
-  async function saveExtras(memberId, extras) {
-    const members = data.members.map(m => m.id === memberId ? { ...m, extras } : m)
-    setData(d => ({...d, members}))
-    const r = await fetch('/api/members', {
-      method: 'PUT',
-      headers: authHeader(),
-      body: JSON.stringify({ members })
-    })
-    if (r.status === 401) { alert('Phiên đăng nhập hết hạn, vui lòng đăng nhập lại'); logout(); return false }
-    if (!r.ok) { alert('Lưu không thành công, vui lòng thử lại'); return false }
+  // Đóng thêm: máy chủ đọc danh sách mới nhất rồi ghi; ở đây chỉ cập nhật cột extras,
+  // giữ nguyên các ô Hội phí đang nhập dở trên bảng.
+  async function extraApi(method, body) {
+    const r = await fetch('/api/extras', { method, headers: authHeader(), body: JSON.stringify(body) })
+    if (!(await checkWrite(r))) return false
+    const { members: ex } = await r.json()
+    const byId = Object.fromEntries(ex.map(x => [x.id, x.extras]))
+    setData(d => ({ ...d, members: d.members.map(m => m.id in byId && (m.extras || byId[m.id].length) ? { ...m, extras: byId[m.id] } : m) }))
     return true
   }
-
-  async function addExtra(member, extra) {
-    return saveExtras(member.id, [...(member.extras || []), { ...extra, id: Date.now() }])
+  async function saveExtra(memberId, extra) {
+    const ok = await extraApi(extra.id ? 'PUT' : 'POST', { memberId, extra })
+    if (ok) setModal(null)
+  }
+  async function deleteExtra(id) {
+    if (!confirm('Xoá lần đóng thêm này?')) return
+    await extraApi('DELETE', { id })
   }
 
-  async function deleteExtra(member, extraId) {
-    if (!confirm('Xoá lần đóng bổ sung này?')) return false
-    return saveExtras(member.id, (member.extras || []).filter(x => x.id !== extraId))
+  // Giao thương
+  async function saveGt(item) {
+    const r = await fetch('/api/giaothuong', { method: item.id ? 'PUT' : 'POST', headers: authHeader(), body: JSON.stringify(item) })
+    if (!(await checkWrite(r))) return
+    setModal(null); fetchData()
+  }
+  async function deleteGt(id) {
+    if (!confirm('Xoá đơn giao thương này?')) return
+    await checkWrite(await fetch('/api/giaothuong', { method: 'DELETE', headers: authHeader(), body: JSON.stringify({ id }) }))
+    fetchData()
   }
 
   // Báo lỗi rõ ràng mọi lần ghi thất bại
   async function checkWrite(r) {
     if (r.status === 401) { alert('Phiên đăng nhập hết hạn, vui lòng đăng nhập lại'); logout(); return false }
+    if (r.status === 400) { const j = await r.json().catch(() => ({})); alert('⚠️ ' + (j.error || 'Thông tin chưa hợp lệ')); return false }
     if (!r.ok) { alert('❌ LƯU KHÔNG THÀNH CÔNG — dữ liệu chưa được ghi. Thử lại sau.'); return false }
     return true
   }
@@ -167,7 +182,8 @@ export default function Admin() {
   function exportBaoCao() {
     const totalHoiPhi = data.members.reduce((a,m) => a+(m.paid||0), 0)
     const totalExtra = data.members.reduce((a,m) => a+extraTotal(m), 0)
-    const totalPaid = totalHoiPhi + totalExtra
+    const tom = gtTom(gt)
+    const totalPaid = totalHoiPhi + totalExtra + tom.daNop
     const totalChi = data.expenses.reduce((a,e) => a+e.amount, 0)
     const extraRows = data.members.flatMap(m => (m.extras||[]).map(x => ({ ...x, name: m.name })))
       .sort((a,b) => (a.date||'').localeCompare(b.date||''))
@@ -177,10 +193,13 @@ export default function Admin() {
       '--- HỘI PHÍ ---', MEMBER_HEAD,
       ...data.members.map(memberRow),
       `Tổng hội phí: ${fmt(totalHoiPhi)} đồng`, '',
-      '--- ĐÓNG BỔ SUNG ---', 'STT,Ngày,Họ và tên,Số tiền (₫),Hình thức,Ghi chú',
+      '--- ĐÓNG THÊM HỘI PHÍ ---', 'STT,Ngày,Họ và tên,Số tiền (₫),Hình thức,Ghi chú',
       ...extraRows.map((x,i) => [i+1,x.date||'-',x.name,x.amount,x.pm?PM_LABELS[x.pm]:'-','"'+(x.note||'').replace(/"/g,'""')+'"'].join(',')),
-      `Tổng bổ sung: ${fmt(totalExtra)} đồng`, '',
-      `Tổng thu (hội phí + bổ sung): ${fmt(totalPaid)} đồng`, '',
+      `Tổng đóng thêm: ${fmt(totalExtra)} đồng`, '',
+      '--- TRÍCH GIAO THƯƠNG (bên bán trích % về quỹ) ---', 'STT,Ngày,Bên bán,Bên mua,Hàng hoá/dịch vụ,Giá trị đơn (₫),Tỷ lệ %,Tiền trích (₫),Trạng thái,Ngày nộp,Hình thức,Ghi chú',
+      ...[...gt].sort((a,b) => (a.date||'').localeCompare(b.date||'')).map((g,i) => [i+1,g.date,csvq(g.seller),csvq(g.buyer),csvq(g.item),g.value||0,g.pct===''||g.pct==null?'-':g.pct,g.amount||0,GT_STATUS[g.status]||'-',g.paidDate||'-',g.pm?PM_LABELS[g.pm]:'-',csvq(g.note)].join(',')),
+      `Đã nộp vào quỹ: ${fmt(tom.daNop)} đồng (${tom.soDonDaNop}/${tom.soDon} đơn) · Còn chờ nộp: ${fmt(tom.choNop)} đồng`, '',
+      `Tổng thu (hội phí + đóng thêm + trích giao thương đã nộp): ${fmt(totalPaid)} đồng`, '',
       '--- KHOẢN CHI ---', 'STT,Ngày,Nội dung,Danh mục,Số tiền (₫),Người chi',
       ...data.expenses.map((e,i) => [i+1,e.date,'"'+e.desc+'"',CAT_LABELS[e.cat],e.amount,e.person].join(',')),
       `Tổng chi: ${fmt(totalChi)} đồng`,
@@ -188,6 +207,8 @@ export default function Admin() {
     ]
     dl(lines.join('\n'), 'LDBC_BaoCao_' + today() + '.csv')
   }
+
+  function csvq(v) { return '"' + String(v || '').replace(/"/g, '""') + '"' }
 
   function dl(content, filename) {
     const a = document.createElement('a')
@@ -217,9 +238,16 @@ export default function Admin() {
 
   const { members, expenses } = data
   const totalExtra = members.reduce((a,m) => a+extraTotal(m), 0)
-  const totalPaid = members.reduce((a,m) => a+memberTotal(m), 0)
+  const tom = gtTom(gt)
+  const totalPaid = members.reduce((a,m) => a+memberTotal(m), 0) + tom.daNop
   const totalChi = expenses.reduce((a,e) => a+(e.amount||0), 0)
-  const extraMember = modal?.type === 'extra' ? members.find(m => m.id === modal.id) : null
+  // Lịch sử đóng thêm của mọi thành viên, mới nhất lên đầu
+  const extraRows = members.flatMap(m => (m.extras||[]).map(x => ({ ...x, memberId: m.id, name: m.name })))
+    .filter(x => !extraFilter || String(x.memberId) === extraFilter)
+    .sort((a,b) => (b.date||'').localeCompare(a.date||'') || (b.id||0)-(a.id||0))
+  const gtRows = gt.filter(g => !gtFilter || g.status === gtFilter)
+    .sort((a,b) => (b.date||'').localeCompare(a.date||'') || (b.id||0)-(a.id||0))
+  function openExtra(memberId) { setTab('dongthem'); if (memberId) setExtraFilter(String(memberId)); setModal({ type: 'extra', memberId }) }
 
   // ─── Admin dashboard ───
   return (
@@ -256,21 +284,24 @@ export default function Admin() {
         </div>
 
         <div className="metrics">
-          <div className="metric"><div className="metric-label">Tổng thu</div><div className="metric-val" style={{color:'#085041'}}>{fmt(totalPaid)}</div><div className="metric-sub">₫ · gồm {fmt(totalExtra)} bổ sung</div></div>
+          <div className="metric"><div className="metric-label">Tổng thu</div><div className="metric-val" style={{color:'#085041'}}>{fmt(totalPaid)}</div><div className="metric-sub">₫ · gồm {fmt(totalExtra)} đóng thêm, {fmt(tom.daNop)} trích GT</div></div>
           <div className="metric"><div className="metric-label">Đã đóng</div><div className="metric-val">{members.filter(m=>m.paid>0).length}/{members.length}</div><div className="metric-sub">thành viên</div></div>
+          <div className="metric"><div className="metric-label">Trích giao thương</div><div className="metric-val" style={{color:'#0F6E56'}}>{fmt(tom.daNop)}</div><div className="metric-sub">₫ đã nộp · {tom.soDon} đơn{tom.choNop>0?` · chờ ${fmt(tom.choNop)}`:''}</div></div>
           <div className="metric"><div className="metric-label">Tổng chi</div><div className="metric-val" style={{color:'#A32D2D'}}>{fmt(totalChi)}</div><div className="metric-sub">₫</div></div>
           <div className="metric"><div className="metric-label">Tồn quỹ</div><div className="metric-val" style={{color:'#534AB7'}}>{fmt(totalPaid-totalChi)}</div><div className="metric-sub">₫</div></div>
         </div>
 
         <div className="tabs">
           <div className={`tab ${tab==='thu'?'active':''}`} onClick={()=>setTab('thu')}>Hội phí</div>
+          <div className={`tab ${tab==='dongthem'?'active':''}`} onClick={()=>setTab('dongthem')}>Đóng thêm</div>
+          <div className={`tab ${tab==='gt'?'active':''}`} onClick={()=>setTab('gt')}>Giao thương</div>
           <div className={`tab ${tab==='chi'?'active':''}`} onClick={()=>setTab('chi')}>Khoản chi</div>
         </div>
 
         <div className={`section ${tab==='thu'?'active':''}`}>
           <div className="card">
             <div className="card-head">
-              <span className="card-title">Nhập trực tiếp ô "Hội phí" rồi nhấn Lưu · Đóng thêm thì bấm "+ Bổ sung"</span>
+              <span className="card-title">Nhập trực tiếp ô "Hội phí" (lần đóng đầu) rồi nhấn Lưu · Đóng thêm thì bấm "+ Đóng thêm"</span>
               <div className="row-actions">
                 <button className="btn" onClick={()=>setModal('member')}>+ Thêm thành viên</button>
                 <button className="btn btn-primary" onClick={saveMembersNow} disabled={saving}>
@@ -288,7 +319,7 @@ export default function Admin() {
                 <th style={{minWidth:120,textAlign:'right'}}>Hội phí (₫)</th>
                 <th style={{minWidth:110,textAlign:'center'}}>Hình thức</th>
                 <th style={{minWidth:110}}>Ngày đóng</th>
-                <th style={{minWidth:120,textAlign:'right'}}>Bổ sung (₫)</th>
+                <th style={{minWidth:120,textAlign:'right'}}>Đóng thêm (₫)</th>
                 <th style={{minWidth:110,textAlign:'right'}}>Tổng đã đóng</th>
                 <th style={{minWidth:80,textAlign:'center'}}>Trạng thái</th>
                 <th style={{width:100}}></th>
@@ -324,13 +355,13 @@ export default function Admin() {
                     <td style={{textAlign:'right',whiteSpace:'nowrap'}}>
                       {extraTotal(m) > 0 && (
                         <span style={{fontWeight:600,color:'#085041',fontVariantNumeric:'tabular-nums',marginRight:6}}
-                          title={(m.extras||[]).length + ' lần đóng bổ sung'}>
+                          title={(m.extras||[]).length + ' lần đóng thêm'}>
                           {fmt(extraTotal(m))}
                         </span>
                       )}
                       <button className="btn" style={{padding:'3px 7px',fontSize:11}}
-                        onClick={()=>setModal({type:'extra',id:m.id})}>
-                        {(m.extras||[]).length ? `Xem (${m.extras.length}) / +` : '+ Bổ sung'}
+                        onClick={()=>openExtra(m.id)}>
+                        + Đóng thêm
                       </button>
                     </td>
                     <td style={{textAlign:'right',fontWeight:700,fontVariantNumeric:'tabular-nums',whiteSpace:'nowrap'}}>
@@ -344,6 +375,106 @@ export default function Admin() {
                     </td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+            </div>
+          </div>
+        </div>
+
+        <div className={`section ${tab==='dongthem'?'active':''}`}>
+          <div className="card">
+            <div className="card-head">
+              <span className="card-title">Lịch sử đóng thêm hội phí · {extraRows.length} lần · {fmt(extraRows.reduce((a,x)=>a+(x.amount||0),0))} ₫</span>
+              <div className="row-actions">
+                <select className="small" value={extraFilter} onChange={e=>setExtraFilter(e.target.value)}>
+                  <option value="">Tất cả thành viên</option>
+                  {members.map(m=><option key={m.id} value={String(m.id)}>{m.name}</option>)}
+                </select>
+                <button className="btn btn-primary" onClick={()=>openExtra(extraFilter ? Number(extraFilter) : null)}>+ Ghi khoản đóng thêm</button>
+              </div>
+            </div>
+            <div style={{overflowX:'auto'}}>
+            <table style={{minWidth:640,tableLayout:'auto'}}>
+              <thead><tr>
+                <th style={{width:28}}>#</th>
+                <th style={{minWidth:90}}>Ngày</th>
+                <th style={{minWidth:130}}>Thành viên</th>
+                <th style={{minWidth:110,textAlign:'right'}}>Số tiền (₫)</th>
+                <th style={{minWidth:100}}>Hình thức</th>
+                <th>Lý do / ghi chú</th>
+                <th style={{width:100}}></th>
+              </tr></thead>
+              <tbody>
+                {extraRows.length === 0
+                  ? <tr><td colSpan={7} style={{textAlign:'center',color:'#999',padding:20}}>Chưa có lần đóng thêm nào</td></tr>
+                  : extraRows.map((x,i) => (
+                    <tr key={x.id}>
+                      <td style={{color:'#999'}}>{i+1}</td>
+                      <td style={{fontSize:11,color:'#666',whiteSpace:'nowrap'}}>{x.date}</td>
+                      <td style={{fontWeight:600,whiteSpace:'nowrap'}}>{x.name}</td>
+                      <td style={{textAlign:'right',fontWeight:600,color:'#085041',fontVariantNumeric:'tabular-nums',whiteSpace:'nowrap'}}>{fmt(x.amount)}</td>
+                      <td style={{fontSize:11,whiteSpace:'nowrap'}}>{PM_LABELS[x.pm]||'—'}</td>
+                      <td style={{fontSize:12}}>{x.note}</td>
+                      <td style={{display:'flex',gap:4}}>
+                        <button className="btn" style={{padding:'3px 7px',fontSize:11}} onClick={()=>setModal({type:'extra',memberId:x.memberId,data:x})}>Sửa</button>
+                        <button className="btn btn-danger" style={{padding:'3px 7px',fontSize:11}} onClick={()=>deleteExtra(x.id)}>Xoá</button>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+            </div>
+          </div>
+        </div>
+
+        <div className={`section ${tab==='gt'?'active':''}`}>
+          <div className="card">
+            <div className="card-head">
+              <span className="card-title">Kết nối giao thương · bên bán trích % về quỹ · chỉ khoản "Đã nộp" mới vào quỹ</span>
+              <div className="row-actions">
+                <select className="small" value={gtFilter} onChange={e=>setGtFilter(e.target.value)}>
+                  <option value="">Tất cả trạng thái</option>
+                  {Object.entries(GT_STATUS).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+                </select>
+                <button className="btn btn-primary" onClick={()=>setModal({type:'gt'})}>+ Ghi đơn giao thương</button>
+              </div>
+            </div>
+            <div style={{overflowX:'auto'}}>
+            <table style={{minWidth:980,tableLayout:'auto'}}>
+              <thead><tr>
+                <th style={{width:28}}>#</th>
+                <th style={{minWidth:85}}>Ngày</th>
+                <th style={{minWidth:120}}>Bên bán</th>
+                <th style={{minWidth:120}}>Bên mua</th>
+                <th>Hàng hoá / dịch vụ</th>
+                <th style={{minWidth:110,textAlign:'right'}}>Giá trị đơn (₫)</th>
+                <th style={{minWidth:50,textAlign:'right'}}>%</th>
+                <th style={{minWidth:100,textAlign:'right'}}>Tiền trích (₫)</th>
+                <th style={{minWidth:90,textAlign:'center'}}>Trạng thái</th>
+                <th style={{width:100}}></th>
+              </tr></thead>
+              <tbody>
+                {gtRows.length === 0
+                  ? <tr><td colSpan={10} style={{textAlign:'center',color:'#999',padding:20}}>Chưa có đơn giao thương</td></tr>
+                  : gtRows.map((g,i) => (
+                    <tr key={g.id}>
+                      <td style={{color:'#999'}}>{i+1}</td>
+                      <td style={{fontSize:11,color:'#666',whiteSpace:'nowrap'}}>{g.date}</td>
+                      <td style={{fontWeight:600,whiteSpace:'nowrap'}}>{g.seller}</td>
+                      <td style={{whiteSpace:'nowrap'}}>{g.buyer}</td>
+                      <td style={{fontSize:12}}>{g.item}{g.note ? <div style={{fontSize:11,color:'#888'}}>{g.note}</div> : null}</td>
+                      <td style={{textAlign:'right',fontVariantNumeric:'tabular-nums',whiteSpace:'nowrap'}}>{fmt(g.value)}</td>
+                      <td style={{textAlign:'right',whiteSpace:'nowrap'}}>{g.pct===''||g.pct==null?'—':g.pct+'%'}</td>
+                      <td style={{textAlign:'right',fontWeight:600,color:'#085041',fontVariantNumeric:'tabular-nums',whiteSpace:'nowrap'}}>{fmt(g.amount)}</td>
+                      <td style={{textAlign:'center',whiteSpace:'nowrap'}}>
+                        <span className={`badge ${g.status==='da-nop'?'b-paid':'b-none'}`} title={g.status==='da-nop'?`Nộp ${g.paidDate}${g.pm?' · '+PM_LABELS[g.pm]:''}`:''}>{GT_STATUS[g.status]||'—'}</span>
+                      </td>
+                      <td style={{display:'flex',gap:4}}>
+                        <button className="btn" style={{padding:'3px 7px',fontSize:11}} onClick={()=>setModal({type:'gt',data:g})}>Sửa</button>
+                        <button className="btn btn-danger" style={{padding:'3px 7px',fontSize:11}} onClick={()=>deleteGt(g.id)}>Xoá</button>
+                      </td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
             </div>
@@ -395,7 +526,8 @@ export default function Admin() {
       {modal === 'member' && <MemberModal members={members} onSave={addMember} onClose={()=>setModal(null)} />}
       {modal === 'expense' && <ExpenseModal members={members} onSave={addExpense} onClose={()=>setModal(null)} />}
       {modal?.type === 'editExpense' && <ExpenseModal members={members} initial={modal.data} onSave={updateExpense} onClose={()=>setModal(null)} />}
-      {extraMember && <ExtraModal member={extraMember} onAdd={x=>addExtra(extraMember,x)} onDelete={id=>deleteExtra(extraMember,id)} onClose={()=>setModal(null)} />}
+      {modal?.type === 'extra' && <ExtraModal members={members} memberId={modal.memberId} initial={modal.data} onSave={saveExtra} onClose={()=>setModal(null)} />}
+      {modal?.type === 'gt' && <GtModal members={members} initial={modal.data} onSave={saveGt} onClose={()=>setModal(null)} />}
     </>
   )
 }
@@ -431,61 +563,122 @@ function MemberModal({ onSave, onClose }) {
   )
 }
 
-function ExtraModal({ member, onAdd, onDelete, onClose }) {
-  const empty = { amount: 0, date: today(), pm: 'chuyen-khoan', note: '' }
-  const [f, setF] = useState(empty)
+function ExtraModal({ members, memberId, initial, onSave, onClose }) {
+  const [mid, setMid] = useState(memberId || initial?.memberId || '')
+  const [f, setF] = useState(initial ? { id: initial.id, amount: initial.amount, date: initial.date, pm: initial.pm || '', note: initial.note || '' }
+                                      : { amount: 0, date: today(), pm: 'chuyen-khoan', note: '' })
   const [busy, setBusy] = useState(false)
   const up = (k, v) => setF(p => ({...p, [k]: v}))
-  const extras = [...(member.extras || [])].sort((a,b) => (a.date||'').localeCompare(b.date||''))
+  const member = members.find(m => m.id === Number(mid))
 
   async function submit() {
+    if (!member) return alert('Chọn thành viên')
     if (!(f.amount > 0) || !f.date) return alert('Nhập số tiền và ngày đóng')
     setBusy(true)
-    const ok = await onAdd(f)
+    await onSave(member.id, f)
     setBusy(false)
-    if (ok) setF(empty)
+  }
+
+  return (
+    <div className="modal-overlay open" onClick={e=>e.target===e.currentTarget&&onClose()}>
+      <div className="modal" style={{maxWidth:480}}>
+        <h3>{initial ? 'Sửa lần đóng thêm' : 'Ghi khoản đóng thêm hội phí'}</h3>
+        <div className="fg"><label>Thành viên *</label>
+          <select value={mid} onChange={e=>setMid(e.target.value)}>
+            <option value="">— Chọn thành viên —</option>
+            {members.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+          </select>
+        </div>
+        {member && (
+          <div style={{fontSize:12,color:'#666',marginBottom:10}}>
+            Hội phí: <strong>{fmt(member.paid)}</strong> ₫ · Đã đóng thêm: <strong>{fmt(extraTotal(member))}</strong> ₫ ({(member.extras||[]).length} lần) · Tổng: <strong style={{color:'#085041'}}>{fmt(memberTotal(member))}</strong> ₫
+          </div>
+        )}
+        <div className="fg"><label>Số tiền đóng thêm (₫) *</label><input type="number" value={f.amount} onChange={e=>up('amount',parseInt(e.target.value)||0)} /></div>
+        <div className="fg"><label>Ngày đóng *</label><input type="date" value={f.date} onChange={e=>up('date',e.target.value)} /></div>
+        <div className="fg"><label>Hình thức</label>
+          <select value={f.pm} onChange={e=>up('pm',e.target.value)}>
+            <option value="">—</option>
+            <option value="tien-mat">Tiền mặt</option>
+            <option value="chuyen-khoan">Chuyển khoản</option>
+          </select>
+        </div>
+        <div className="fg"><label>Lý do / ghi chú</label><input value={f.note} onChange={e=>up('note',e.target.value)} placeholder="VD: Ủng hộ sự kiện cuối năm" /></div>
+        <div className="modal-btns">
+          <button className="btn" onClick={onClose}>Hủy</button>
+          <button className="btn btn-primary" onClick={submit} disabled={busy}>{busy ? 'Đang lưu...' : 'Lưu'}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function GtModal({ members, initial, onSave, onClose }) {
+  const [f, setF] = useState(initial ? { ...initial, pct: initial.pct ?? '' }
+    : { date: today(), seller: '', buyer: '', item: '', value: 0, pct: '', amount: 0, status: 'cho-nop', paidDate: '', pm: '', note: '' })
+  // Tự tính tiền trích từ giá trị × %, trừ khi anh đã sửa tay ô tiền trích
+  const [tay, setTay] = useState(Boolean(initial) && initial.amount !== gtTinhTrich(initial.value, initial.pct))
+  const [busy, setBusy] = useState(false)
+  const up = (k, v) => setF(p => {
+    const n = { ...p, [k]: v }
+    if (!tay && (k === 'value' || k === 'pct')) n.amount = gtTinhTrich(n.value, n.pct)
+    if (k === 'status' && v === 'da-nop' && !n.paidDate) n.paidDate = today()
+    return n
+  })
+  const names = members.map(m => m.name)
+
+  async function submit() {
+    if (!f.date || !f.seller.trim() || !f.buyer.trim()) return alert('Nhập ngày, bên bán và bên mua')
+    if (!(f.amount >= 0)) return alert('Tiền trích không hợp lệ')
+    setBusy(true)
+    await onSave(f)
+    setBusy(false)
   }
 
   return (
     <div className="modal-overlay open" onClick={e=>e.target===e.currentTarget&&onClose()}>
       <div className="modal" style={{maxWidth:520}}>
-        <h3>Đóng bổ sung — {member.name}</h3>
-        <div style={{fontSize:12,color:'#666',marginBottom:10}}>
-          Hội phí: <strong>{fmt(member.paid)}</strong> ₫ · Bổ sung: <strong>{fmt(extraTotal(member))}</strong> ₫ · Tổng: <strong style={{color:'#085041'}}>{fmt(memberTotal(member))}</strong> ₫
-        </div>
-
-        {extras.length > 0 && (
-          <table style={{width:'100%',marginBottom:12,fontSize:12}}>
-            <thead><tr>
-              <th>Ngày</th><th style={{textAlign:'right'}}>Số tiền (₫)</th><th>Hình thức</th><th>Ghi chú</th><th></th>
-            </tr></thead>
-            <tbody>
-              {extras.map(x => (
-                <tr key={x.id}>
-                  <td style={{whiteSpace:'nowrap'}}>{x.date}</td>
-                  <td style={{textAlign:'right',fontWeight:600,fontVariantNumeric:'tabular-nums'}}>{fmt(x.amount)}</td>
-                  <td style={{whiteSpace:'nowrap'}}>{PM_LABELS[x.pm] || '—'}</td>
-                  <td>{x.note}</td>
-                  <td><button className="btn btn-danger" style={{padding:'2px 6px',fontSize:11}} disabled={busy}
-                    onClick={async()=>{ setBusy(true); await onDelete(x.id); setBusy(false) }}>Xoá</button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-
-        <div className="fg"><label>Số tiền đóng thêm (₫) *</label><input type="number" value={f.amount} onChange={e=>up('amount',parseInt(e.target.value)||0)} /></div>
-        <div className="fg"><label>Ngày đóng *</label><input type="date" value={f.date} onChange={e=>up('date',e.target.value)} /></div>
-        <div className="fg"><label>Hình thức</label>
-          <select value={f.pm} onChange={e=>up('pm',e.target.value)}>
-            <option value="tien-mat">Tiền mặt</option>
-            <option value="chuyen-khoan">Chuyển khoản</option>
+        <h3>{initial ? 'Sửa đơn giao thương' : 'Ghi đơn kết nối giao thương'}</h3>
+        <datalist id="ds-thanh-vien">{names.map(n=><option key={n} value={n} />)}</datalist>
+        <div className="fg"><label>Ngày mua bán *</label><input type="date" value={f.date} onChange={e=>up('date',e.target.value)} /></div>
+        <div className="fg"><label>Bên bán (người trích %) *</label>
+          <select value={f.seller} onChange={e=>up('seller',e.target.value)}>
+            <option value="">— Chọn thành viên —</option>
+            {names.map(n=><option key={n}>{n}</option>)}
+            {f.seller && !names.includes(f.seller) && <option>{f.seller}</option>}
           </select>
         </div>
-        <div className="fg"><label>Ghi chú (lý do đóng thêm)</label><input value={f.note} onChange={e=>up('note',e.target.value)} placeholder="VD: Ủng hộ sự kiện cuối năm" /></div>
+        <div className="fg"><label>Bên mua * (chọn thành viên hoặc gõ tên)</label><input list="ds-thanh-vien" value={f.buyer} onChange={e=>up('buyer',e.target.value)} /></div>
+        <div className="fg"><label>Hàng hoá / dịch vụ</label><input value={f.item} onChange={e=>up('item',e.target.value)} placeholder="VD: 2 tấn cà phê nhân" /></div>
+        <div style={{display:'grid',gridTemplateColumns:'2fr 1fr',gap:8}}>
+          <div className="fg"><label>Giá trị đơn (₫)</label><input type="number" value={f.value} onChange={e=>up('value',parseInt(e.target.value)||0)} /></div>
+          <div className="fg"><label>Tỷ lệ trích (%)</label><input type="number" step="0.1" min="0" value={f.pct} onChange={e=>up('pct',e.target.value===''?'':Number(e.target.value))} placeholder="Nhập %" /></div>
+        </div>
+        <div className="fg"><label>Tiền trích về quỹ (₫) {tay ? '· đang nhập tay' : '· tự tính = giá trị × %'}</label>
+          <input type="number" value={f.amount} onChange={e=>{ setTay(true); setF(p=>({...p, amount: parseInt(e.target.value)||0})) }} />
+          {tay && <button type="button" className="btn" style={{marginTop:4,padding:'2px 8px',fontSize:11}} onClick={()=>{ setTay(false); setF(p=>({...p, amount: gtTinhTrich(p.value,p.pct)})) }}>Tính lại theo %</button>}
+        </div>
+        <div className="fg"><label>Trạng thái</label>
+          <select value={f.status} onChange={e=>up('status',e.target.value)}>
+            {Object.entries(GT_STATUS).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+          </select>
+        </div>
+        {f.status === 'da-nop' && (
+          <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>
+            <div className="fg"><label>Ngày nộp</label><input type="date" value={f.paidDate} onChange={e=>up('paidDate',e.target.value)} /></div>
+            <div className="fg"><label>Hình thức</label>
+              <select value={f.pm} onChange={e=>up('pm',e.target.value)}>
+                <option value="">—</option>
+                <option value="tien-mat">Tiền mặt</option>
+                <option value="chuyen-khoan">Chuyển khoản</option>
+              </select>
+            </div>
+          </div>
+        )}
+        <div className="fg"><label>Ghi chú</label><input value={f.note} onChange={e=>up('note',e.target.value)} /></div>
         <div className="modal-btns">
-          <button className="btn" onClick={onClose}>Đóng</button>
-          <button className="btn btn-primary" onClick={submit} disabled={busy}>{busy ? 'Đang lưu...' : '+ Ghi khoản bổ sung'}</button>
+          <button className="btn" onClick={onClose}>Hủy</button>
+          <button className="btn btn-primary" onClick={submit} disabled={busy}>{busy ? 'Đang lưu...' : 'Lưu'}</button>
         </div>
       </div>
     </div>

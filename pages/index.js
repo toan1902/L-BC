@@ -67,7 +67,7 @@ export default function Home(){
           backgroundColor:data.members.map(m=>m.paid>0?'#534AB7':'#D3D1C7'),
           borderRadius:4
         },{
-          label:'Bổ sung (triệu ₫)',
+          label:'Đóng thêm (triệu ₫)',
           data:data.members.map(m=>+(extraTotal(m)/1000000).toFixed(1)),
           backgroundColor:'#1D9E75',
           borderRadius:4
@@ -126,7 +126,9 @@ export default function Home(){
 
   const {members,expenses}=data
   const totalExtra=members.reduce((a,m)=>a+extraTotal(m),0)
-  const totalPaid=members.reduce((a,m)=>a+memberTotal(m),0)
+  const gt=data.giaoThuong||{soDon:0,daNop:0}
+  const totalHoiPhi=members.reduce((a,m)=>a+memberTotal(m),0)
+  const totalPaid=totalHoiPhi+gt.daNop
   const totalChi=expenses.reduce((a,e)=>a+(e.amount||0),0)
   const paidCount=members.filter(m=>m.paid>0).length
   const ton=totalPaid-totalChi
@@ -158,9 +160,14 @@ export default function Home(){
         {/* Metrics */}
         <div className="metrics">
           <div className="metric">
-            <div className="metric-label">Tổng thu hội phí</div>
+            <div className="metric-label">Tổng thu</div>
             <div className="metric-val" style={{color:'#085041'}}>{fmt(totalPaid)}</div>
-            <div className="metric-sub">₫{totalExtra>0?` · gồm ${fmt(totalExtra)} bổ sung`:''}</div>
+            <div className="metric-sub">₫{totalExtra>0?` · gồm ${fmt(totalExtra)} đóng thêm`:''}{gt.daNop>0?` · ${fmt(gt.daNop)} trích GT`:''}</div>
+          </div>
+          <div className="metric">
+            <div className="metric-label">Trích giao thương</div>
+            <div className="metric-val" style={{color:'#0F6E56'}}>{fmt(gt.daNop)}</div>
+            <div className="metric-sub">₫ · {gt.soDon} đơn kết nối</div>
           </div>
           <div className="metric">
             <div className="metric-label">Đã đóng</div>
@@ -204,7 +211,7 @@ export default function Home(){
                   <th style={{minWidth:110,textAlign:'right'}}>Hội phí (₫)</th>
                   <th style={{minWidth:95,textAlign:'center'}}>Hình thức</th>
                   <th style={{minWidth:85}}>Ngày đóng</th>
-                  <th style={{minWidth:100,textAlign:'right'}}>Bổ sung (₫)</th>
+                  <th style={{minWidth:100,textAlign:'right'}}>Đóng thêm (₫)</th>
                   <th style={{minWidth:110,textAlign:'right'}}>Tổng đã đóng</th>
                   <th style={{minWidth:80,textAlign:'center'}}>Trạng thái</th>
                 </tr></thead>
@@ -242,7 +249,7 @@ export default function Home(){
                 <div style={{fontSize:13,fontWeight:600,marginBottom:6}}>Thu hội phí theo thành viên</div>
                 <div style={{display:'flex',gap:10,marginBottom:8,fontSize:11,color:'#666'}}>
                   <span><span style={{display:'inline-block',width:10,height:10,borderRadius:2,background:'#534AB7',marginRight:4}}/>Đã đóng</span>
-                  <span><span style={{display:'inline-block',width:10,height:10,borderRadius:2,background:'#1D9E75',marginRight:4}}/>Bổ sung</span>
+                  <span><span style={{display:'inline-block',width:10,height:10,borderRadius:2,background:'#1D9E75',marginRight:4}}/>Đóng thêm</span>
                   <span><span style={{display:'inline-block',width:10,height:10,borderRadius:2,background:'#D3D1C7',marginRight:4}}/>Chưa đóng</span>
                 </div>
                 <div style={{position:'relative',width:'100%',height:Math.max(200,members.length*36+40)}}>
@@ -252,7 +259,12 @@ export default function Home(){
                   <div className="sum-row"><span className="sum-label">Đã đóng</span><span className="sum-val">{paidCount}/{members.length} người</span></div>
                   <div className="sum-row"><span className="sum-label">Tiền mặt</span><span className="sum-val">{fmt(tmTotal)} ₫</span></div>
                   <div className="sum-row"><span className="sum-label">Chuyển khoản</span><span className="sum-val">{fmt(ckTotal)} ₫</span></div>
-                  {totalExtra>0&&<div className="sum-row"><span className="sum-label">Trong đó bổ sung</span><span className="sum-val">{fmt(totalExtra)} ₫</span></div>}
+                  {totalExtra>0&&<div className="sum-row"><span className="sum-label">Trong đó đóng thêm</span><span className="sum-val">{fmt(totalExtra)} ₫</span></div>}
+                  <div className="sum-row" style={{borderTop:'0.5px solid #ddd',paddingTop:6,marginTop:3}}>
+                    <span className="sum-label" style={{fontWeight:600}}>Tổng hội phí</span>
+                    <span className="sum-val" style={{fontSize:15,color:'#085041'}}>{fmt(totalHoiPhi)} ₫</span>
+                  </div>
+                  <div className="sum-row"><span className="sum-label">Trích giao thương ({gt.soDon} đơn)</span><span className="sum-val">{fmt(gt.daNop)} ₫</span></div>
                   <div className="sum-row" style={{borderTop:'0.5px solid #ddd',paddingTop:6,marginTop:3}}>
                     <span className="sum-label" style={{fontWeight:600}}>Tổng đã thu</span>
                     <span className="sum-val" style={{fontSize:15,color:'#085041'}}>{fmt(totalPaid)} ₫</span>
